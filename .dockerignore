@@ -1,0 +1,14 @@
+.env
+.env.*
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+backend/data/*.db
+frontend/node_modules/
+frontend/dist/
+.git/
+.gitignore
+.agents/
+.github/
+README.md
