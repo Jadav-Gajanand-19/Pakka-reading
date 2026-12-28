@@ -71,8 +71,9 @@ function drawDeviceLcd(
 }
 
 /**
- * Leak-free interactive WebGL 3D model renderer tailored to each medical modality.
- * Updates LCD texture, ring color, and emissive tone in-place without rebuilding WebGL.
+ * Ultra-fast, single-WebGL-context 3D model renderer.
+ * Reuses one WebGLRenderer across modality switches (GLU <-> HB <-> SPO2 <-> SCALE)
+ * and pauses rendering when scrolled off-screen so mobile devices never freeze.
  */
 export const Device3DModel: React.FC<Device3DModelProps> = ({
   deviceType,
@@ -87,11 +88,11 @@ export const Device3DModel: React.FC<Device3DModelProps> = ({
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const textureRef = useRef<THREE.CanvasTexture | null>(null);
-  const ringMatRef = useRef<THREE.MeshPhysicalMaterial | null>(null);
+  const ringMatRef = useRef<THREE.MeshStandardMaterial | null>(null);
   const accentMatRef = useRef<THREE.MeshStandardMaterial | null>(null);
+  const rebuildShapeRef = useRef<((dt: DeviceType) => void) | null>(null);
   const propsRef = useRef({ deviceId, primaryText, unit, reliability, tone, statusLabel });
 
-  // Update dynamic LCD + ring color in-place (zero WebGL context rebuild / VRAM leak)
   useEffect(() => {
     propsRef.current = { deviceId, primaryText, unit, reliability, tone, statusLabel };
     const p = TONE_HEX[tone];
@@ -109,261 +110,294 @@ export const Device3DModel: React.FC<Device3DModelProps> = ({
     }
   }, [deviceId, primaryText, unit, reliability, tone, statusLabel]);
 
-  // Build WebGL scene strictly once per deviceType
+  // Swap 3D mesh inside existing WebGL context in < 1ms on modality change
+  useEffect(() => {
+    rebuildShapeRef.current?.(deviceType);
+  }, [deviceType]);
+
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
 
-    const prefersReduced =
-      typeof window !== 'undefined' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    let disposed = false;
+    let cleanupScene: (() => void) | null = null;
 
-    let renderer: THREE.WebGLRenderer;
-    try {
-      renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
-    } catch {
-      return;
-    }
+    const bootTimer = window.setTimeout(() => {
+      if (disposed || !containerRef.current) return;
 
-    const initW = Math.max(120, container.clientWidth || 300);
-    const initH = Math.max(120, container.clientHeight || 220);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    renderer.setSize(initW, initH);
-    renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.domElement.setAttribute('role', 'img');
-    renderer.domElement.setAttribute(
-      'aria-label',
-      `Interactive 3D ${deviceType.replace('_', ' ')} model. Drag to rotate.`,
-    );
-    renderer.domElement.style.cursor = 'grab';
-    renderer.domElement.style.width = '100%';
-    renderer.domElement.style.height = '100%';
-    renderer.domElement.style.display = 'block';
-    container.appendChild(renderer.domElement);
+      const prefersReduced =
+        typeof window !== 'undefined' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      const isMobile = window.innerWidth < 768;
 
-    const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(46, initW / initH, 0.1, 100);
-    camera.position.set(0, 0.35, 5.8);
+      let renderer: THREE.WebGLRenderer;
+      try {
+        renderer = new THREE.WebGLRenderer({
+          antialias: !isMobile,
+          alpha: true,
+          powerPreference: 'high-performance',
+        });
+      } catch {
+        return;
+      }
 
-    scene.add(new THREE.AmbientLight(0xe0f2fe, 1.4));
-    const key = new THREE.DirectionalLight(0xffffff, 2.0);
-    key.position.set(4, 5, 5);
-    scene.add(key);
-    const rim = new THREE.DirectionalLight(0x67e8f9, 1.2);
-    rim.position.set(-4, 2, -4);
-    scene.add(rim);
+      const initW = Math.max(120, container.clientWidth || 300);
+      const initH = Math.max(120, container.clientHeight || 220);
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isMobile ? 1.35 : 2));
+      renderer.setSize(initW, initH);
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.domElement.setAttribute('role', 'img');
+      renderer.domElement.setAttribute('aria-label', 'Interactive 3D medical device model. Drag to rotate.');
+      renderer.domElement.style.cursor = 'grab';
+      renderer.domElement.style.width = '100%';
+      renderer.domElement.style.height = '100%';
+      renderer.domElement.style.display = 'block';
+      container.appendChild(renderer.domElement);
 
-    const geometries: THREE.BufferGeometry[] = [];
-    const materials: THREE.Material[] = [];
-    const trackG = <T extends THREE.BufferGeometry>(g: T): T => {
-      geometries.push(g);
-      return g;
-    };
-    const trackM = <T extends THREE.Material>(m: T): T => {
-      materials.push(m);
-      return m;
-    };
+      const scene = new THREE.Scene();
+      const camera = new THREE.PerspectiveCamera(46, initW / initH, 0.1, 100);
+      camera.position.set(0, 0.35, 5.8);
 
-    const p = TONE_HEX[propsRef.current.tone];
-    const root = new THREE.Group();
-    scene.add(root);
-    const device = new THREE.Group();
-    root.add(device);
+      scene.add(new THREE.AmbientLight(0xe0f2fe, 1.45));
+      const key = new THREE.DirectionalLight(0xffffff, 2.0);
+      key.position.set(4, 5, 5);
+      scene.add(key);
+      const rim = new THREE.DirectionalLight(0x67e8f9, 1.2);
+      rim.position.set(-4, 2, -4);
+      scene.add(rim);
 
-    const bodyMat = trackM(
-      new THREE.MeshPhysicalMaterial({ color: 0xf8fafc, metalness: 0.12, roughness: 0.22, clearcoat: 0.65 }),
-    );
-    const darkMat = trackM(
-      new THREE.MeshStandardMaterial({ color: 0x0f172a, metalness: 0.35, roughness: 0.3 }),
-    );
-    const accentMat = trackM(
-      new THREE.MeshStandardMaterial({
+      const p = TONE_HEX[propsRef.current.tone];
+      const root = new THREE.Group();
+      scene.add(root);
+      const device = new THREE.Group();
+      root.add(device);
+
+      const bodyMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, metalness: 0.12, roughness: 0.22 });
+      const darkMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, metalness: 0.35, roughness: 0.3 });
+      const goldMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, metalness: 0.75, roughness: 0.2 });
+      const ledMat = new THREE.MeshBasicMaterial({ color: 0xef4444 });
+      const platMat = new THREE.MeshStandardMaterial({ color: 0xe0f2fe, metalness: 0.2, roughness: 0.14 });
+      const padMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.85, roughness: 0.22 });
+      const accentMat = new THREE.MeshStandardMaterial({
         color: p.ring,
         emissive: p.ring,
         emissiveIntensity: 0.4,
         metalness: 0.3,
         roughness: 0.25,
-      }),
-    );
-    accentMatRef.current = accentMat;
-
-    const lcdCanvas = document.createElement('canvas');
-    lcdCanvas.width = 512;
-    lcdCanvas.height = 320;
-    drawDeviceLcd(lcdCanvas, propsRef.current);
-    canvasRef.current = lcdCanvas;
-
-    const lcdTex = new THREE.CanvasTexture(lcdCanvas);
-    lcdTex.colorSpace = THREE.SRGBColorSpace;
-    textureRef.current = lcdTex;
-    const lcdMat = trackM(new THREE.MeshBasicMaterial({ map: lcdTex }));
-
-    if (deviceType === 'glucometer') {
-      device.add(new THREE.Mesh(trackG(new THREE.BoxGeometry(1.65, 2.55, 0.45)), bodyMat));
-      const bezel = new THREE.Mesh(trackG(new THREE.BoxGeometry(1.4, 1.5, 0.08)), darkMat);
-      bezel.position.set(0, 0.3, 0.24);
-      device.add(bezel);
-      const lcd = new THREE.Mesh(trackG(new THREE.PlaneGeometry(1.26, 1.32)), lcdMat);
-      lcd.position.set(0, 0.3, 0.29);
-      device.add(lcd);
-      const strip = new THREE.Mesh(trackG(new THREE.BoxGeometry(0.38, 1.05, 0.05)), bodyMat);
-      strip.position.set(0, -1.55, 0);
-      device.add(strip);
-      const goldMat = trackM(new THREE.MeshStandardMaterial({ color: 0xf59e0b, metalness: 0.75, roughness: 0.2 }));
-      const goldTip = new THREE.Mesh(trackG(new THREE.BoxGeometry(0.38, 0.18, 0.06)), goldMat);
-      goldTip.position.set(0, -2.02, 0);
-      device.add(goldTip);
-    } else if (deviceType === 'hemoglobin_meter') {
-      device.add(new THREE.Mesh(trackG(new THREE.BoxGeometry(2.35, 1.9, 0.78)), bodyMat));
-      const bezel = new THREE.Mesh(trackG(new THREE.BoxGeometry(1.85, 1.15, 0.08)), darkMat);
-      bezel.position.set(0, 0.22, 0.4);
-      device.add(bezel);
-      const lcd = new THREE.Mesh(trackG(new THREE.PlaneGeometry(1.7, 1.0)), lcdMat);
-      lcd.position.set(0, 0.22, 0.45);
-      device.add(lcd);
-      const drawer = new THREE.Mesh(trackG(new THREE.BoxGeometry(1.15, 0.24, 0.55)), accentMat);
-      drawer.position.set(0, -0.72, 0.28);
-      device.add(drawer);
-    } else if (deviceType === 'pulse_oximeter') {
-      const topJaw = new THREE.Mesh(trackG(new THREE.BoxGeometry(1.55, 0.72, 2.3)), darkMat);
-      topJaw.position.set(0, 0.42, 0);
-      device.add(topJaw);
-      const bottomJaw = new THREE.Mesh(trackG(new THREE.BoxGeometry(1.55, 0.5, 2.25)), bodyMat);
-      bottomJaw.position.set(0, -0.25, 0);
-      device.add(bottomJaw);
-      const lcd = new THREE.Mesh(trackG(new THREE.PlaneGeometry(1.26, 0.96)), lcdMat);
-      lcd.rotation.x = -Math.PI / 2;
-      lcd.position.set(0, 0.79, 0.15);
-      device.add(lcd);
-      const ledMat = trackM(new THREE.MeshBasicMaterial({ color: 0xef4444 }));
-      const led = new THREE.Mesh(trackG(new THREE.SphereGeometry(0.18, 18, 18)), ledMat);
-      led.position.set(0, 0.02, 0.75);
-      device.add(led);
-      device.rotation.x = 0.55;
-    } else {
-      const platMat = trackM(
-        new THREE.MeshPhysicalMaterial({ color: 0xe0f2fe, metalness: 0.2, roughness: 0.14, clearcoat: 0.9 }),
-      );
-      device.add(new THREE.Mesh(trackG(new THREE.BoxGeometry(2.9, 0.26, 2.55)), platMat));
-      const lcd = new THREE.Mesh(trackG(new THREE.PlaneGeometry(1.18, 0.62)), lcdMat);
-      lcd.rotation.x = -Math.PI / 2;
-      lcd.position.set(0, 0.14, -0.72);
-      device.add(lcd);
-      const padGeom = trackG(new THREE.CylinderGeometry(0.24, 0.24, 0.04, 24));
-      const padMat = trackM(new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.85, roughness: 0.22 }));
-      [[-0.95, 0.55], [0.95, 0.55], [-0.95, -0.15], [0.95, -0.15]].forEach(([x, z]) => {
-        const pad = new THREE.Mesh(padGeom, padMat);
-        pad.position.set(x, 0.14, z);
-        device.add(pad);
       });
-      device.rotation.x = 0.62;
-    }
+      accentMatRef.current = accentMat;
 
-    const ringMat = trackM(
-      new THREE.MeshPhysicalMaterial({
+      const lcdCanvas = document.createElement('canvas');
+      lcdCanvas.width = 512;
+      lcdCanvas.height = 320;
+      drawDeviceLcd(lcdCanvas, propsRef.current);
+      canvasRef.current = lcdCanvas;
+
+      const lcdTex = new THREE.CanvasTexture(lcdCanvas);
+      lcdTex.colorSpace = THREE.SRGBColorSpace;
+      textureRef.current = lcdTex;
+      const lcdMat = new THREE.MeshBasicMaterial({ map: lcdTex });
+
+      let targetX = 0.1;
+      let activeGeoms: THREE.BufferGeometry[] = [];
+
+      const buildShape = (dt: DeviceType) => {
+        activeGeoms.forEach((g) => g.dispose());
+        activeGeoms = [];
+        device.clear();
+        const tg = <T extends THREE.BufferGeometry>(g: T): T => {
+          activeGeoms.push(g);
+          return g;
+        };
+
+        if (dt === 'glucometer') {
+          device.add(new THREE.Mesh(tg(new THREE.BoxGeometry(1.65, 2.55, 0.45)), bodyMat));
+          const bezel = new THREE.Mesh(tg(new THREE.BoxGeometry(1.4, 1.5, 0.08)), darkMat);
+          bezel.position.set(0, 0.3, 0.24);
+          device.add(bezel);
+          const lcd = new THREE.Mesh(tg(new THREE.PlaneGeometry(1.26, 1.32)), lcdMat);
+          lcd.position.set(0, 0.3, 0.29);
+          device.add(lcd);
+          const strip = new THREE.Mesh(tg(new THREE.BoxGeometry(0.38, 1.05, 0.05)), bodyMat);
+          strip.position.set(0, -1.55, 0);
+          device.add(strip);
+          const goldTip = new THREE.Mesh(tg(new THREE.BoxGeometry(0.38, 0.18, 0.06)), goldMat);
+          goldTip.position.set(0, -2.02, 0);
+          device.add(goldTip);
+          targetX = 0.1;
+        } else if (dt === 'hemoglobin_meter') {
+          device.add(new THREE.Mesh(tg(new THREE.BoxGeometry(2.35, 1.9, 0.78)), bodyMat));
+          const bezel = new THREE.Mesh(tg(new THREE.BoxGeometry(1.85, 1.15, 0.08)), darkMat);
+          bezel.position.set(0, 0.22, 0.4);
+          device.add(bezel);
+          const lcd = new THREE.Mesh(tg(new THREE.PlaneGeometry(1.7, 1.0)), lcdMat);
+          lcd.position.set(0, 0.22, 0.45);
+          device.add(lcd);
+          const drawer = new THREE.Mesh(tg(new THREE.BoxGeometry(1.15, 0.24, 0.55)), accentMat);
+          drawer.position.set(0, -0.72, 0.28);
+          device.add(drawer);
+          targetX = 0.1;
+        } else if (dt === 'pulse_oximeter') {
+          const topJaw = new THREE.Mesh(tg(new THREE.BoxGeometry(1.55, 0.72, 2.3)), darkMat);
+          topJaw.position.set(0, 0.42, 0);
+          device.add(topJaw);
+          const bottomJaw = new THREE.Mesh(tg(new THREE.BoxGeometry(1.55, 0.5, 2.25)), bodyMat);
+          bottomJaw.position.set(0, -0.25, 0);
+          device.add(bottomJaw);
+          const lcd = new THREE.Mesh(tg(new THREE.PlaneGeometry(1.26, 0.96)), lcdMat);
+          lcd.rotation.x = -Math.PI / 2;
+          lcd.position.set(0, 0.79, 0.15);
+          device.add(lcd);
+          const led = new THREE.Mesh(tg(new THREE.SphereGeometry(0.18, 16, 16)), ledMat);
+          led.position.set(0, 0.02, 0.75);
+          device.add(led);
+          targetX = 0.58;
+        } else {
+          device.add(new THREE.Mesh(tg(new THREE.BoxGeometry(2.9, 0.26, 2.55)), platMat));
+          const lcd = new THREE.Mesh(tg(new THREE.PlaneGeometry(1.18, 0.62)), lcdMat);
+          lcd.rotation.x = -Math.PI / 2;
+          lcd.position.set(0, 0.14, -0.72);
+          device.add(lcd);
+          const padGeom = tg(new THREE.CylinderGeometry(0.24, 0.24, 0.04, 20));
+          [[-0.95, 0.55], [0.95, 0.55], [-0.95, -0.15], [0.95, -0.15]].forEach(([x, z]) => {
+            const pad = new THREE.Mesh(padGeom, padMat);
+            pad.position.set(x, 0.14, z);
+            device.add(pad);
+          });
+          targetX = 0.62;
+        }
+      };
+
+      rebuildShapeRef.current = buildShape;
+      buildShape(deviceType);
+
+      const ringGeom = new THREE.TorusGeometry(2.25, 0.036, 14, 72);
+      const ringMat = new THREE.MeshStandardMaterial({
         color: p.ring,
         emissive: p.ring,
         emissiveIntensity: 0.45,
         transparent: true,
         opacity: 0.82,
-      }),
-    );
-    ringMatRef.current = ringMat;
-    const ring = new THREE.Mesh(trackG(new THREE.TorusGeometry(2.25, 0.036, 16, 96)), ringMat);
-    ring.rotation.set(1.22, 0.22, 0);
-    root.add(ring);
+      });
+      ringMatRef.current = ringMat;
+      const ring = new THREE.Mesh(ringGeom, ringMat);
+      ring.rotation.set(1.22, 0.22, 0);
+      root.add(ring);
 
-    let dragging = false;
-    let prevX = 0;
-    let prevY = 0;
-    let targetY = -0.25;
-    let targetX = deviceType === 'weighing_scale' || deviceType === 'pulse_oximeter' ? 0.58 : 0.1;
+      let dragging = false;
+      let prevX = 0;
+      let prevY = 0;
+      let targetY = -0.25;
 
-    const startDrag = (x: number, y: number) => {
-      dragging = true;
-      prevX = x;
-      prevY = y;
-      renderer.domElement.style.cursor = 'grabbing';
-    };
-    const moveDrag = (x: number, y: number) => {
-      if (!dragging) return;
-      targetY += (x - prevX) * 0.012;
-      targetX = Math.max(-0.5, Math.min(1.0, targetX + (y - prevY) * 0.008));
-      prevX = x;
-      prevY = y;
-    };
-    const endDrag = () => {
-      dragging = false;
-      renderer.domElement.style.cursor = 'grab';
-    };
+      const startDrag = (x: number, y: number) => {
+        dragging = true;
+        prevX = x;
+        prevY = y;
+        renderer.domElement.style.cursor = 'grabbing';
+      };
+      const moveDrag = (x: number, y: number) => {
+        if (!dragging) return;
+        targetY += (x - prevX) * 0.012;
+        targetX = Math.max(-0.5, Math.min(1.0, targetX + (y - prevY) * 0.008));
+        prevX = x;
+        prevY = y;
+      };
+      const endDrag = () => {
+        dragging = false;
+        renderer.domElement.style.cursor = 'grab';
+      };
 
-    const dom = renderer.domElement;
-    const onDown = (e: MouseEvent) => startDrag(e.clientX, e.clientY);
-    const onMove = (e: MouseEvent) => moveDrag(e.clientX, e.clientY);
-    const onTouchStart = (e: TouchEvent) => {
-      if (e.touches[0]) startDrag(e.touches[0].clientX, e.touches[0].clientY);
-    };
-    const onTouchMove = (e: TouchEvent) => {
-      if (e.touches[0] && dragging) {
-        e.preventDefault();
-        moveDrag(e.touches[0].clientX, e.touches[0].clientY);
-      }
-    };
+      const dom = renderer.domElement;
+      const onDown = (e: MouseEvent) => startDrag(e.clientX, e.clientY);
+      const onMove = (e: MouseEvent) => moveDrag(e.clientX, e.clientY);
+      const onTouchStart = (e: TouchEvent) => {
+        if (e.touches[0]) startDrag(e.touches[0].clientX, e.touches[0].clientY);
+      };
+      const onTouchMove = (e: TouchEvent) => {
+        if (e.touches[0] && dragging) {
+          e.preventDefault();
+          moveDrag(e.touches[0].clientX, e.touches[0].clientY);
+        }
+      };
 
-    dom.addEventListener('mousedown', onDown);
-    window.addEventListener('mousemove', onMove);
-    window.addEventListener('mouseup', endDrag);
-    dom.addEventListener('touchstart', onTouchStart, { passive: true });
-    dom.addEventListener('touchmove', onTouchMove, { passive: false });
-    window.addEventListener('touchend', endDrag);
+      dom.addEventListener('mousedown', onDown);
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', endDrag);
+      dom.addEventListener('touchstart', onTouchStart, { passive: true });
+      dom.addEventListener('touchmove', onTouchMove, { passive: false });
+      window.addEventListener('touchend', endDrag);
 
-    const resizeObserver = new ResizeObserver(() => {
-      if (!container) return;
-      const w = Math.max(120, container.clientWidth || 300);
-      const h = Math.max(120, container.clientHeight || 220);
-      camera.aspect = w / h;
-      camera.updateProjectionMatrix();
-      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-      renderer.setSize(w, h);
-    });
-    resizeObserver.observe(container);
+      const resizeObserver = new ResizeObserver(() => {
+        if (!container) return;
+        const w = Math.max(120, container.clientWidth || 300);
+        const h = Math.max(120, container.clientHeight || 220);
+        camera.aspect = w / h;
+        camera.updateProjectionMatrix();
+        renderer.setSize(w, h);
+      });
+      resizeObserver.observe(container);
 
-    const clock = new THREE.Clock();
-    let raf = 0;
-    const animate = () => {
-      raf = requestAnimationFrame(animate);
-      const t = clock.getElapsedTime();
-      if (!prefersReduced) {
-        if (!dragging) targetY = -0.25 + Math.sin(t * 0.6) * 0.28;
-        device.position.y = Math.sin(t * 1.4) * 0.08;
-        ring.rotation.z = t * 0.3;
-      }
-      device.rotation.y += (targetY - device.rotation.y) * 0.08;
-      device.rotation.x += (targetX - device.rotation.x) * 0.08;
-      renderer.render(scene, camera);
-    };
-    animate();
+      const clock = new THREE.Clock();
+      let raf = 0;
+      let isVisible = true;
+
+      const animate = () => {
+        if (!isVisible) {
+          raf = 0;
+          return;
+        }
+        raf = requestAnimationFrame(animate);
+        const t = clock.getElapsedTime();
+        if (!prefersReduced) {
+          if (!dragging) targetY = -0.25 + Math.sin(t * 0.6) * 0.28;
+          device.position.y = Math.sin(t * 1.4) * 0.08;
+          ring.rotation.z = t * 0.3;
+        }
+        device.rotation.y += (targetY - device.rotation.y) * 0.08;
+        device.rotation.x += (targetX - device.rotation.x) * 0.08;
+        renderer.render(scene, camera);
+      };
+
+      const io = new IntersectionObserver(
+        (entries) => {
+          const vis = entries[0]?.isIntersecting ?? true;
+          isVisible = vis;
+          if (vis && raf === 0) animate();
+        },
+        { threshold: 0.05 },
+      );
+      io.observe(container);
+      animate();
+
+      cleanupScene = () => {
+        if (raf) cancelAnimationFrame(raf);
+        io.disconnect();
+        resizeObserver.disconnect();
+        dom.removeEventListener('mousedown', onDown);
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('mouseup', endDrag);
+        dom.removeEventListener('touchstart', onTouchStart);
+        dom.removeEventListener('touchmove', onTouchMove);
+        window.removeEventListener('touchend', endDrag);
+        activeGeoms.forEach((g) => g.dispose());
+        ringGeom.dispose();
+        [bodyMat, darkMat, goldMat, ledMat, platMat, padMat, accentMat, lcdMat, ringMat].forEach((m) =>
+          m.dispose(),
+        );
+        lcdTex.dispose();
+        renderer.dispose();
+        if (dom.parentNode === container) container.removeChild(dom);
+      };
+    }, 16);
 
     return () => {
-      cancelAnimationFrame(raf);
-      resizeObserver.disconnect();
-      dom.removeEventListener('mousedown', onDown);
-      window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', endDrag);
-      dom.removeEventListener('touchstart', onTouchStart);
-      dom.removeEventListener('touchmove', onTouchMove);
-      window.removeEventListener('touchend', endDrag);
-      geometries.forEach((g) => g.dispose());
-      materials.forEach((m) => m.dispose());
-      lcdTex.dispose();
-      renderer.dispose();
-      if (dom.parentNode === container) container.removeChild(dom);
-      canvasRef.current = null;
-      textureRef.current = null;
-      ringMatRef.current = null;
-      accentMatRef.current = null;
+      disposed = true;
+      window.clearTimeout(bootTimer);
+      rebuildShapeRef.current = null;
+      cleanupScene?.();
     };
-  }, [deviceType]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   return (
     <div

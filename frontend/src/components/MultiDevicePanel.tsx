@@ -125,13 +125,7 @@ export const MultiDevicePanel: React.FC<MultiDevicePanelProps> = ({
         : 'cyan';
 
   return (
-    <motion.div
-      key={spec.device_type}
-      initial={{ opacity: 0, y: 10 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
-      className="space-y-4"
-    >
+    <div className="space-y-4">
       <div className="grid items-start gap-5 lg:grid-cols-12">
         {/* Left Sticky 3D Device Stage */}
         <aside className="lg:sticky lg:top-[116px] lg:col-span-5">
@@ -410,6 +404,6 @@ export const MultiDevicePanel: React.FC<MultiDevicePanelProps> = ({
           )}
         </motion.div>
       )}
-    </motion.div>
+    </div>
   );
 };

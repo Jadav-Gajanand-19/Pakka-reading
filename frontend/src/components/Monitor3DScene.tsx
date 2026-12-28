@@ -186,7 +186,7 @@ export const Monitor3DScene: React.FC<Monitor3DSceneProps> = ({
   });
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const textureRef = useRef<THREE.CanvasTexture | null>(null);
-  const ringMatRef = useRef<THREE.MeshPhysicalMaterial | null>(null);
+  const ringMatRef = useRef<THREE.MeshStandardMaterial | null>(null);
   const ring2MatRef = useRef<THREE.MeshBasicMaterial | null>(null);
   const ledMatRef = useRef<THREE.MeshStandardMaterial | null>(null);
   const particlesMatRef = useRef<THREE.PointsMaterial | null>(null);
@@ -224,34 +224,46 @@ export const Monitor3DScene: React.FC<Monitor3DSceneProps> = ({
     const container = containerRef.current;
     if (!container) return;
 
-    const prefersReducedMotion =
-      typeof window !== 'undefined' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    let disposed = false;
+    let cleanupScene: (() => void) | null = null;
 
-    let renderer: THREE.WebGLRenderer;
-    try {
-      renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
-    } catch {
-      return;
-    }
+    // Defer WebGL creation by one frame so tab/device switches paint instantly on mobile
+    const bootTimer = window.setTimeout(() => {
+      if (disposed || !containerRef.current) return;
 
-    const width = container.clientWidth || 320;
-    const height = container.clientHeight || 260;
+      const prefersReducedMotion =
+        typeof window !== 'undefined' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      const isMobile = window.innerWidth < 768;
 
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    renderer.setSize(width, height);
-    renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.12;
-    renderer.domElement.setAttribute('role', 'img');
-    renderer.domElement.setAttribute(
-      'aria-label',
-      'Interactive 3D blood pressure monitor showing live reading and Bayesian trust rings. Drag to rotate.',
-    );
-    renderer.domElement.style.cursor = 'grab';
-    renderer.domElement.style.width = '100%';
-    renderer.domElement.style.height = '100%';
-    renderer.domElement.style.display = 'block';
-    container.appendChild(renderer.domElement);
+      let renderer: THREE.WebGLRenderer;
+      try {
+        renderer = new THREE.WebGLRenderer({
+          antialias: !isMobile,
+          alpha: true,
+          powerPreference: 'high-performance',
+        });
+      } catch {
+        return;
+      }
+
+      const width = container.clientWidth || 320;
+      const height = container.clientHeight || 260;
+
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isMobile ? 1.35 : 2));
+      renderer.setSize(width, height);
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = 1.12;
+      renderer.domElement.setAttribute('role', 'img');
+      renderer.domElement.setAttribute(
+        'aria-label',
+        'Interactive 3D blood pressure monitor showing live reading and Bayesian trust rings. Drag to rotate.',
+      );
+      renderer.domElement.style.cursor = 'grab';
+      renderer.domElement.style.width = '100%';
+      renderer.domElement.style.height = '100%';
+      renderer.domElement.style.display = 'block';
+      container.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(46, width / height, 0.1, 100);
@@ -302,16 +314,14 @@ export const Monitor3DScene: React.FC<Monitor3DSceneProps> = ({
       bevelEnabled: true,
       bevelThickness: 0.08,
       bevelSize: 0.07,
-      bevelSegments: 5,
+      bevelSegments: isMobile ? 3 : 5,
     });
     bodyGeom.center();
 
-    const bodyMat = new THREE.MeshPhysicalMaterial({
+    const bodyMat = new THREE.MeshStandardMaterial({
       color: 0xf8fafc,
-      metalness: 0.08,
-      roughness: 0.24,
-      clearcoat: 0.65,
-      clearcoatRoughness: 0.18,
+      metalness: 0.1,
+      roughness: 0.22,
     });
     const bodyMesh = new THREE.Mesh(bodyGeom, bodyMat);
     deviceGroup.add(bodyMesh);
@@ -375,9 +385,9 @@ export const Monitor3DScene: React.FC<Monitor3DSceneProps> = ({
     nozzleMesh.position.set(-1.14, 0.35, 0);
     deviceGroup.add(nozzleMesh);
 
-    // Outer Bayesian orbital trust ring 1 (tilted metallic glass ring)
-    const ringGeom = new THREE.TorusGeometry(2.12, 0.042, 20, 96);
-    const ringMat = new THREE.MeshPhysicalMaterial({
+    // Outer Bayesian orbital trust ring 1
+    const ringGeom = new THREE.TorusGeometry(2.12, 0.042, 16, 72);
+    const ringMat = new THREE.MeshStandardMaterial({
       color: palette.ring,
       emissive: palette.ring,
       emissiveIntensity: 0.45,
@@ -492,8 +502,13 @@ export const Monitor3DScene: React.FC<Monitor3DSceneProps> = ({
 
     const clock = new THREE.Clock();
     let rafId = 0;
+    let isVisible = true;
 
     const animate = () => {
+      if (!isVisible) {
+        rafId = 0;
+        return;
+      }
       rafId = requestAnimationFrame(animate);
       const t = clock.getElapsedTime();
 
@@ -516,40 +531,58 @@ export const Monitor3DScene: React.FC<Monitor3DSceneProps> = ({
 
       renderer.render(scene, camera);
     };
+
+    const io = new IntersectionObserver(
+      (entries) => {
+        const vis = entries[0]?.isIntersecting ?? true;
+        isVisible = vis;
+        if (vis && rafId === 0) animate();
+      },
+      { threshold: 0.05 },
+    );
+    io.observe(container);
     animate();
 
-    return () => {
-      cancelAnimationFrame(rafId);
-      resizeObserver.disconnect();
-      dom.removeEventListener('mousedown', onMouseDown);
-      window.removeEventListener('mousemove', onMouseMove);
-      window.removeEventListener('mouseup', endDrag);
-      dom.removeEventListener('touchstart', onTouchStart);
-      dom.removeEventListener('touchmove', onTouchMove);
-      window.removeEventListener('touchend', endDrag);
+      cleanupScene = () => {
+        if (rafId) cancelAnimationFrame(rafId);
+        io.disconnect();
+        resizeObserver.disconnect();
+        dom.removeEventListener('mousedown', onMouseDown);
+        window.removeEventListener('mousemove', onMouseMove);
+        window.removeEventListener('mouseup', endDrag);
+        dom.removeEventListener('touchstart', onTouchStart);
+        dom.removeEventListener('touchmove', onTouchMove);
+        window.removeEventListener('touchend', endDrag);
 
-      bodyGeom.dispose();
-      bodyMat.dispose();
-      bezelGeom.dispose();
-      bezelMat.dispose();
-      lcdGeom.dispose();
-      lcdMat.dispose();
-      lcdTexture.dispose();
-      btnGeom.dispose();
-      ledMat.dispose();
-      memGeom.dispose();
-      memMat.dispose();
-      nozzleGeom.dispose();
-      ringGeom.dispose();
-      ringMat.dispose();
-      ring2Geom.dispose();
-      ring2Mat.dispose();
-      pGeom.dispose();
-      pMat.dispose();
-      renderer.dispose();
-      if (dom.parentNode === container) {
-        container.removeChild(dom);
-      }
+        bodyGeom.dispose();
+        bodyMat.dispose();
+        bezelGeom.dispose();
+        bezelMat.dispose();
+        lcdGeom.dispose();
+        lcdMat.dispose();
+        lcdTexture.dispose();
+        btnGeom.dispose();
+        ledMat.dispose();
+        memGeom.dispose();
+        memMat.dispose();
+        nozzleGeom.dispose();
+        ringGeom.dispose();
+        ringMat.dispose();
+        ring2Geom.dispose();
+        ring2Mat.dispose();
+        pGeom.dispose();
+        pMat.dispose();
+        renderer.dispose();
+        if (dom.parentNode === container) {
+          container.removeChild(dom);
+        }
+      };
+    }, 16);
+
+    return () => {
+      disposed = true;
+      window.clearTimeout(bootTimer);
+      cleanupScene?.();
     };
   }, []);
 

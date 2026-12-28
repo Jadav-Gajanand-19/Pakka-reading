@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 import { PakkaLogoMark } from './icons/PakkaLogo';
 import {
@@ -41,9 +41,43 @@ export const Header: React.FC<HeaderProps> = ({
   ];
 
   const isLive = Boolean(health?.gemini_configured);
+  const [hidden, setHidden] = useState(false);
+  const lastScrollY = useRef(0);
+  const ticking = useRef(false);
+
+  useEffect(() => {
+    lastScrollY.current = window.scrollY;
+    const onScroll = () => {
+      if (ticking.current) return;
+      ticking.current = true;
+      window.requestAnimationFrame(() => {
+        const currentY = window.scrollY;
+        const delta = currentY - lastScrollY.current;
+        if (currentY < 48) {
+          setHidden(false);
+        } else if (delta > 8 && currentY > 64) {
+          // Scrolling down -> slide navbar up and hide
+          setHidden(true);
+        } else if (delta < -8) {
+          // Scrolling up -> reveal navbar
+          setHidden(false);
+        }
+        lastScrollY.current = currentY;
+        ticking.current = false;
+      });
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, []);
 
   return (
-    <header className="sticky top-0 z-30 bg-transparent pt-3 pb-1">
+    <header
+      className={`sticky top-0 z-30 bg-transparent pt-3 pb-1 transition-all duration-300 ease-out will-change-transform ${
+        hidden
+          ? '-translate-y-[115%] opacity-0 pointer-events-none'
+          : 'translate-y-0 opacity-100'
+      }`}
+    >
       <div className="mx-auto max-w-6xl px-4 sm:px-6">
         <div className="flex flex-wrap items-center justify-between gap-2.5">
           {/* Tile 1: Brand Glass Tile (transparent frosted) */}

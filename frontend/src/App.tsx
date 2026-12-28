@@ -32,14 +32,27 @@ export const App: React.FC = () => {
   const importInputRef = useRef<HTMLInputElement | null>(null);
 
   const [persisted, setPersisted] = useState<PersistedAppState>(initialLoaded.current.state);
+  const persistedRef = useRef<PersistedAppState>(initialLoaded.current.state);
+  const saveTimerRef = useRef<number | null>(null);
   const [stateNotice, setStateNotice] = useState<string | null>(initialLoaded.current.warning);
 
   const activeTab = persisted.activeTab;
   const lang = persisted.lang;
 
+  // Debounced background persistence for child form/device changes — avoids
+  // re-rendering the entire <App> tree or blocking the main thread on localStorage!
+  const persistQuietly = useCallback((patch: Partial<PersistedAppState>) => {
+    persistedRef.current = { ...persistedRef.current, ...patch };
+    if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = window.setTimeout(() => {
+      savePersistedState(persistedRef.current);
+    }, 250);
+  }, []);
+
   const updatePersisted = useCallback((patch: Partial<PersistedAppState>) => {
     setPersisted((prev) => {
       const next = { ...prev, ...patch };
+      persistedRef.current = next;
       savePersistedState(next);
       return next;
     });
@@ -128,7 +141,7 @@ export const App: React.FC = () => {
   };
 
   const handleExportState = () => {
-    const json = exportStateJson(persisted);
+    const json = exportStateJson(persistedRef.current);
     const blob = new Blob([json], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -205,14 +218,14 @@ export const App: React.FC = () => {
               </div>
             </div>
           ) : (
-            <AnimatePresence mode="wait">
+            <AnimatePresence initial={false}>
               <motion.div
                 key={activeTab}
-                initial={{ opacity: 0, y: 16, scale: 0.985, filter: 'blur(4px)' }}
-                animate={{ opacity: 1, y: 0, scale: 1, filter: 'blur(0px)' }}
-                exit={{ opacity: 0, y: -12, scale: 0.99, filter: 'blur(3px)' }}
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ display: 'none' }}
                 transition={{
-                  duration: 0.34,
+                  duration: 0.18,
                   ease: [0.22, 1, 0.36, 1],
                 }}
               >
@@ -221,11 +234,11 @@ export const App: React.FC = () => {
                     monitors={monitors}
                     scenarios={scenarios}
                     lang={lang}
-                    initialModality={persisted.activeModality}
-                    initialMonitorId={persisted.selectedMonitorId}
-                    initialChecklist={persisted.checklist}
-                    initialWorkerContext={persisted.workerContext}
-                    onStateChange={updatePersisted}
+                    initialModality={persistedRef.current.activeModality}
+                    initialMonitorId={persistedRef.current.selectedMonitorId}
+                    initialChecklist={persistedRef.current.checklist}
+                    initialWorkerContext={persistedRef.current.workerContext}
+                    onStateChange={persistQuietly}
                     onReadingVerified={refreshLiveState}
                   />
                 )}
@@ -233,8 +246,8 @@ export const App: React.FC = () => {
                   <BuddyCheckView
                     monitors={monitors}
                     buddyPair={buddyPair}
-                    initialModality={persisted.buddyModality}
-                    onModalityChange={(m: DeviceType) => updatePersisted({ buddyModality: m })}
+                    initialModality={persistedRef.current.buddyModality}
+                    onModalityChange={(m: DeviceType) => persistQuietly({ buddyModality: m })}
                     onBuddyCheckComplete={refreshLiveState}
                   />
                 )}
