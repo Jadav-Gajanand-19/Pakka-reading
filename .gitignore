@@ -23,10 +23,14 @@ dist/
 frontend/dist/
 *.log
 
-# Local agent/skill caches
+# Local agent/skill caches & Kaggle submission pack
 .agents/
 .github/modernize/
 skills-lock.json
+kaggle_screenshots/
+pakka_reading_kaggle_560x280.png
+kaggle_copy_helper.html
+pakka_reading_demo.mp4
 
 # OS files
 .DS_Store

@@ -6,12 +6,12 @@
 
 **Real-Time, Pre-Ingestion Clinical Trust & Drift Verification Layer for Frontline Health Devices**
 
-[![Live Demo on Cloud Run](https://img.shields.io/badge/Live_Demo-Google_Cloud_Run-0891B2?style=for-the-badge&logo=googlecloud&logoColor=white)](https://pakka-reading-590602440297.asia-south1.run.app)
+[![Live Demo on Cloud Run](https://img.shields.io/badge/Live_Demo-Google_Cloud_Run-0891B2?style=for-the-badge&logo=googlecloud&logoColor=white)](https://pakka-reading-176620537969.asia-south1.run.app)
 [![Gemini 3.5 Flash-Lite](https://img.shields.io/badge/AI-Gemini_3.5_Flash--Lite-059669?style=for-the-badge&logo=googlegemini&logoColor=white)](https://ai.google.dev/)
 [![FastAPI + Python 3.12](https://img.shields.io/badge/Backend-FastAPI_%2B_Bayesian_Engine-0F766E?style=for-the-badge&logo=fastapi&logoColor=white)](#system-architecture)
 [![React + Three.js](https://img.shields.io/badge/Frontend-React_%2B_Three.js_3D-0E7490?style=for-the-badge&logo=three.js&logoColor=white)](#interactive-3d-spatial-cockpit)
 
-### 🌐 Live Application: **[https://pakka-reading-590602440297.asia-south1.run.app](https://pakka-reading-590602440297.asia-south1.run.app)**
+### 🌐 Live Application: **[https://pakka-reading-176620537969.asia-south1.run.app](https://pakka-reading-176620537969.asia-south1.run.app)**
 
 *Data verification only — never clinical diagnosis. Built around **"Confirm, Never Dismiss"** safety guardrails and **device-first, non-punitive** frontline UX.*
 
@@ -102,7 +102,7 @@ Pakka Reading scales across **5 frontline screening modalities** through declara
 
 ## 90-Second Judge Walkthrough
 
-Open **[https://pakka-reading-590602440297.asia-south1.run.app](https://pakka-reading-590602440297.asia-south1.run.app)**:
+Open **[https://pakka-reading-176620537969.asia-south1.run.app](https://pakka-reading-176620537969.asia-south1.run.app)**:
 
 1. **Smart Noise Tolerance (`Clean Normal`)**: Click `Try sample: Clean Normal` (`112/72` on `MON-01`), uncheck *5-min rest*, and click **Confirm & Verify** $\rightarrow$ **`Accept`** (flip risk `0.5%`—no wasted retake far from `140/90`).
 2. **Drifted Monitor Caught Live (`Borderline · Drifted Unit`)**: Click `Borderline · Drifted Unit` (`144/92` on `MON-07`) $\rightarrow$ **`Switch`** (`75.6%` flip risk). Click **Retake on MON-01** and verify $\rightarrow$ **`Accept`** (`95%` posterior trust).
